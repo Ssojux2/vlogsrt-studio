@@ -1653,12 +1653,16 @@ PLAYER_APP_JS = r"""
       // 쌓인 모양(인덱스를 열었을 때 등)이면 레인이 줄지 않으니 덱 내용 전체가 바닥이다.
       deckFloor = !S.rootEl.classList.contains("is-fit") ? deck.scrollHeight :
         deck.scrollHeight - lane.offsetHeight + laneMin;
-      // 자막 칸이 인스펙터에 있을 때(「기본」 · 타임라인 뷰어, D178)만 — 편집 칸과 단추를 지킨다.
-      var list = $("tl-cue-list");
-      var inspector = list && list.closest ? list.closest("[data-vl-inspector]") : null;
-      if (inspector && list.offsetParent) {
-        upperFloor = inspector.scrollHeight - list.offsetHeight +
-          (parseFloat(getComputedStyle(list).minHeight) || 0);
+      // 입력칸이 인스펙터에 있을 때(「기본」 · 타임라인 뷰어, D192)만 — 입력칸과 단추를 지킨다.
+      // 입력칸은 늘지 않으니 인스펙터 위에서 입력칸 아래까지가 바닥이다(인스펙터 높이로 재면 지금
+      // 높이가 바닥이 되어 줄지 못한다).
+      var edit = $("tl-cue-edit");
+      var inspector = edit && edit.closest ? edit.closest("[data-vl-inspector]") : null;
+      if (inspector && edit.offsetParent) {
+        var box = getComputedStyle(inspector);
+        upperFloor = edit.getBoundingClientRect().bottom - inspector.getBoundingClientRect().top +
+          inspector.scrollTop + (parseFloat(box.paddingBottom) || 0) +
+          (parseFloat(box.borderBottomWidth) || 0);
       }
     }
     var need = 0;
@@ -3082,6 +3086,7 @@ PLAYER_APP_JS = r"""
     if (!missing) { return true; }
     setTranslation(true);
     if (W.__vlWindow && W.__vlWindow.showInspector) { W.__vlWindow.showInspector("analysis"); }
+    if (W.__vlWindow && W.__vlWindow.showBrowser) { W.__vlWindow.showBrowser("captions"); }
     say("영어가 없는 자막 " + missing + "줄 — 최종출력하지 않았습니다. 한국어를 다 고친 뒤" +
       " 자막 칸의 「영어 만들기」를 눌러 옮기고(Gemini, 유료), 영어 열 · 화면 자막에서 확인한 뒤" +
       " 다시 누르세요.", true);
@@ -3238,7 +3243,9 @@ PLAYER_APP_JS = r"""
   // 줄을 고른다. 동작이 false를 돌려주면(할 일이 없다) 기본 동작을 막지 않는다.
   function paneOf(target) {
     if (!target || typeof target.closest !== "function") { return null; }
-    if (target.closest(".tl-cues, .tl-cues-head, .tl-cues-body")) { return "captions"; }
+    if (target.closest(".tl-cues, .tl-cues-head, .tl-cues-body, .tl-cue-edit")) {
+      return "captions";
+    }
     if (target.closest("#tl-index-list")) {
       return indexState().tab === "cues" ? "captions" : "timeline";
     }
@@ -3562,16 +3569,23 @@ PLAYER_APP_JS = r"""
     if (S.styling) { setStyling(false); return; }
     toggle();
   }
+  // 재생기 밖에 있는 칸만 넘긴다 — 「자막」 작업공간처럼 입력칸이 몸통 안에 다시 들어 있으면
+  // 안쪽 · 바깥 둘이 같은 사건을 받으니 사건마다 한 번(D192).
+  function forwarded(part, ev) {
+    if (!S.rootEl || S.rootEl.contains(part) || ev.__tlForwarded) { return false; }
+    ev.__tlForwarded = true;
+    return true;
+  }
   function forwardOutside(part) {
     part.__tlBound = true;
     part.addEventListener("keydown", function (ev) {
-      if (S.rootEl && !S.rootEl.contains(part)) { onKey(ev); }
+      if (forwarded(part, ev)) { onKey(ev); }
     });
     part.addEventListener("click", function (ev) {
-      if (S.rootEl && !S.rootEl.contains(part)) { onClick(ev); }
+      if (forwarded(part, ev)) { onClick(ev); }
     });
     part.addEventListener("pointerdown", function (ev) {
-      if (S.rootEl && !S.rootEl.contains(part)) { notePane(ev); }
+      if (forwarded(part, ev)) { notePane(ev); }
     }, true);
   }
   function bindDom() {
@@ -3584,10 +3598,11 @@ PLAYER_APP_JS = r"""
     }
     // 「자막」 작업공간(W-87c, D152)이 자막 목록 · 입력칸을 재생기 밖(브라우저 열)으로 옮기면
     // 키·누름이 뿌리까지 오지 않는다 — 밖에 있을 때만 같은 처리로 넘긴다(두 번 돌지 않게).
-    // 자막 칸(D178)은 머리 · 목록 · 입력칸을 재생기 밖으로 옮긴다 — 둘 다 같은 처리로 넘긴다.
-    [".tl-cues-head", ".tl-cues-body"].forEach(function (selector) {
+    // 자막 칸(D178)은 머리 · 목록 · 입력칸을 재생기 밖으로 옮긴다 — 다 같은 처리로 넘긴다.
+    // 입력칸은 「기본」이면 목록과 다른 열(인스펙터)이다(D192).
+    [".tl-cues-head", ".tl-cues-body", ".tl-cue-edit"].forEach(function (selector) {
       var part = rootEl.querySelector(selector) ||
-        document.querySelector("#vl-captions " + selector);
+        document.querySelector("#vl-captions " + selector + ", #vl-cue-editor " + selector);
       if (part && !part.__tlBound) { forwardOutside(part); }
     });
     decks().forEach(function (v) {
