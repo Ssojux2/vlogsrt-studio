@@ -44,8 +44,20 @@ FIT_STORAGE_KEY = "vlogsrt.fitWindow"
 FIT_ON = "on"
 SPLIT_STORAGE_KEY = "vlogsrt.trackSplit"
 CAPTIONS_ID = "vl-captions"
+# 고른 자막의 입력칸 그릇(D192) — 「기본」이면 인스펙터 「분석」 탭, 「자막」 작업공간이면
+# 목록 아래.
+EDITOR_ID = "vl-cue-editor"
+# 왼쪽 브라우저 열의 탭(D192) — 영상 카드(클립)와 자막 전체 목록. 타임라인 뷰어로 들어가면
+# 「자막」, 원본 뷰어로 가면 「클립」이다(`WIN.browserTab`).
+BROWSER_TABS_ID = "vl-browser-tabs"
+CLIPS_TAB, CAPTIONS_TAB = "clips", "captions"
+BROWSER_TABS: tuple[tuple[str, str], ...] = ((CLIPS_TAB, "클립"), (CAPTIONS_TAB, "자막"))
 # 자막 칸이 이 폭(px)보다 좁으면 「끝」·「간격」 열을 접는다(D178 — 화면 배치일 뿐이다).
 CAPTIONS_NARROW_PX = 560
+# 이보다 좁으면(좁은 화면의 브라우저 열 220px, D192) 번호와 글(번역 모드면 영어)만 — 시각은
+# 인스펙터 입력칸에 있다. 외부 근거 없는 조정 대상 — 접은 열(5em 남짓 넷)을 빼고 글 열이 100px쯤
+# 남는 폭이다.
+CAPTIONS_TIGHT_PX = 360
 WORKSPACE_STORAGE_KEY = "vlogsrt.workspace"
 BASIC, CAPTIONS = "basic", "captions"
 WORKSPACES: tuple[tuple[str, str], ...] = ((BASIC, "기본"), (CAPTIONS, "자막"))
@@ -75,6 +87,14 @@ WINDOW_CORE_JS = r"""
     var fr = frA + frB;
     return [fr * a / total, fr * (total - a) / total];
   };
+  // 뷰어가 바뀔 때 왼쪽 브라우저 탭(D192) — 타임라인으로 들어가면 자막 목록, 원본으로 가면 클립.
+  // 같은 뷰어 안에서는 사람이 고른 탭을 그대로 둔다(타임라인을 보며 카드를 끌어 넣는다).
+  WIN.browserTab = function (tab, from, to) {
+    if (from === to) { return tab; }
+    if (to === "program") { return "captions"; }
+    if (to === "source") { return "clips"; }
+    return tab;
+  };
   // ⌥1–4 → 옮겨 갈 칸의 아이디(없으면 null). ⌥ 하나만 — 다른 수식키가 있거나 글 칸 안이면 아니다.
   WIN.paneFor = function (table, ev, inText) {
     if (inText || !ev.altKey || ev.metaKey || ev.ctrlKey || ev.shiftKey) { return null; }
@@ -96,6 +116,7 @@ _BIND_JS = r"""
   if (WIN.bound || typeof document.addEventListener !== "function") { return; }
   WIN.bound = true;
   WIN.mode = CFG.source;
+  WIN.browser = CFG.clipsTab;
   WIN.stageNode = null;
   WIN.rootEl = null;
   function $(id) { return document.getElementById(id); }
@@ -103,6 +124,8 @@ _BIND_JS = r"""
   function zoneOf(node) {
     if (within(node, CFG.program)) { return "program"; }
     if (within(node, CFG.deck)) { return "deck"; }
+    // 자막 목록 · 입력칸은 타임라인 쪽 칸이다(D192) — 누르면 입력칸이 사라지지 않는다.
+    if (within(node, CFG.captions) || within(node, CFG.editor)) { return "program"; }
     if (within(node, CFG.viewer)) { return "source"; }
     var thumbs = document.getElementById("vl-thumbs");
     if (thumbs && thumbs.contains(node)) { return "browser"; }
@@ -149,7 +172,9 @@ _BIND_JS = r"""
     if (holder) { while (holder.firstChild) { holder.removeChild(holder.firstChild); } }
     WIN.stageNode = null;
     WIN.rootEl = null;
+    var from = WIN.mode;
     WIN.mode = CFG.source;
+    setBrowser(WIN.browserTab(WIN.browser, from, WIN.mode));
     paint();
   };
   function paint() {
@@ -160,7 +185,9 @@ _BIND_JS = r"""
   }
   WIN.setMode = function (mode) {
     if (mode === WIN.mode) { return; }
+    var from = WIN.mode;
     WIN.mode = mode;
+    setBrowser(WIN.browserTab(WIN.browser, from, mode));
     if (mode === CFG.program) {
       var surface = $(CFG.viewer);
       Array.prototype.forEach.call(surface ? surface.querySelectorAll("video") : [], function (v) {
@@ -223,6 +250,47 @@ _BIND_JS = r"""
     });
   }
   WIN.showInspector = function (key) { writeTab(key); paintTabs(); };
+  // ─── 브라우저 탭(D192) — 왼쪽 열의 「클립」(영상 카드) · 「자막」(자막 전체 목록) ───
+  // 막대는 무대에 짓는다(`#vl-thumbs`는 다시 그려지고, 그 안을 누르면 원본 뷰어로 바뀐다).
+  // 고름은 뷰어를 따른다(`WIN.browserTab`) — 기억하지 않는다.
+  function ensureBrowserTabs() {
+    var stage = $(CFG.stage);
+    if (!stage) { return; }
+    var bar = $(CFG.browserTabsId);
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = CFG.browserTabsId;
+      bar.className = "vl-inspector-tabs";
+      bar.setAttribute("role", "tablist");
+      bar.setAttribute("aria-label", "브라우저 — 클립 · 자막");
+      bar.innerHTML = CFG.browserTabs.map(function (tab) {
+        return '<button type="button" role="tab" data-vl-browser-tab="' + tab[0] + '">' +
+          tab[1] + "</button>";
+      }).join("");
+      bar.addEventListener("click", function (ev) {
+        var button = ev.target.closest ? ev.target.closest("[data-vl-browser-tab]") : null;
+        if (button) { WIN.showBrowser(button.getAttribute("data-vl-browser-tab")); }
+      });
+    }
+    if (bar.parentNode !== stage) { stage.appendChild(bar); }
+    setBrowser(WIN.browser);
+  }
+  function setBrowser(key) {
+    WIN.browser = key;
+    var stage = $(CFG.stage);
+    if (stage && stage.getAttribute("data-vl-browser") !== key) {
+      stage.setAttribute("data-vl-browser", key);
+    }
+    Array.prototype.forEach.call(document.querySelectorAll("[data-vl-browser-tab]"),
+      function (b) {
+        b.setAttribute("aria-selected", b.getAttribute("data-vl-browser-tab") === key
+          ? "true" : "false");
+      });
+  }
+  WIN.showBrowser = function (key) {
+    setBrowser(key);
+    if (key === CFG.captionsTab) { WIN.setMode(CFG.programMode); }
+  };
   // ─── 트랙 손잡이(W-86d) — 열 경계 둘 · (화면 맞춤이면) 위·아래 덱 경계. 비율은 무대 변수 ───
   function readSplit() {
     try { return JSON.parse(W.localStorage.getItem(CFG.splitKey) || "{}") || {}; }
@@ -419,29 +487,61 @@ _BIND_JS = r"""
         new ResizeObserver(function () {
           var width = holder.getBoundingClientRect().width;
           holder.classList.toggle("is-narrow", width > 0 && width < CFG.captionsNarrowPx);
+          holder.classList.toggle("is-tight", width > 0 && width < CFG.captionsTightPx);
         }).observe(holder);
       }
     }
     return holder;
+  }
+  // 입력칸 그릇(D192) — 인스펙터 「분석」 탭 끝에 둔다(타임라인 뷰어일 때만 보인다).
+  function editorHolder() {
+    var editor = $(CFG.editor);
+    if (!editor) {
+      editor = document.createElement("div");
+      editor.id = CFG.editor;
+      editor.setAttribute("data-vl-own-keys", "");
+      editor.setAttribute("aria-label", "고른 자막 편집");
+    }
+    var inspector = $(CFG.inspector);
+    if (inspector && editor.parentNode !== inspector) { inspector.appendChild(editor); }
+    return editor;
+  }
+  function empty(node) { while (node.firstChild) { node.removeChild(node.firstChild); } }
+  // 재생기가 새로 그린 머리 · 몸통을 받는다 — 두 그릇을 다 비우고(낡은 입력칸이 아이디를 잡지
+  // 않게) 새 노드를 옮긴다. 타임라인이 없어지면 비운다.
+  function adoptCaptions(holder, editor) {
+    var live = "#" + CFG.deck + " .tl-root:not(.tl-empty) ";
+    var deckBody = document.querySelector(live + ".tl-cues-body");
+    var deckHead = document.querySelector(live + ".tl-cues-head");
+    if (deckBody) {
+      empty(holder);
+      empty(editor);
+      if (deckHead) { holder.appendChild(deckHead); }
+      holder.appendChild(deckBody);
+    } else if (!document.querySelector("#" + CFG.deck + " .tl-root:not(.tl-empty)")) {
+      empty(holder);
+      empty(editor);
+    }
+  }
+  // 입력칸은 노드째 옮긴다 — 「기본」이면 인스펙터 그릇, 「자막」이면 목록 몸통 아래(D152 그대로).
+  function placeEditor(key, holder, editor) {
+    var body = holder.querySelector(".tl-cues-body");
+    var edit = holder.querySelector(".tl-cue-edit") || editor.querySelector(".tl-cue-edit");
+    if (!body || !edit) { return; }
+    var home = key === CFG.captionsMode ? body : editor;
+    if (edit.parentNode !== home) { home.appendChild(edit); }
   }
   function placeCaptions() {
     var key = readWorkspace();
     var stage = $(CFG.stage);
     if (!stage) { return; }
     stage.setAttribute("data-vl-workspace", key);
+    // 머리 · 목록은 두 작업공간 모두 브라우저 열이다(「기본」이면 「자막」 탭, D192).
     var holder = captionsHolder();
-    var target = key === CFG.captionsMode ? stage : ($(CFG.inspector) || stage);
-    if (holder.parentNode !== target) { target.appendChild(holder); }
-    var live = "#" + CFG.deck + " .tl-root:not(.tl-empty) ";
-    var deckBody = document.querySelector(live + ".tl-cues-body");
-    var deckHead = document.querySelector(live + ".tl-cues-head");
-    if (deckBody) {
-      while (holder.firstChild) { holder.removeChild(holder.firstChild); }
-      if (deckHead) { holder.appendChild(deckHead); }
-      holder.appendChild(deckBody);
-    } else if (!document.querySelector("#" + CFG.deck + " .tl-root:not(.tl-empty)")) {
-      while (holder.firstChild) { holder.removeChild(holder.firstChild); }
-    }
+    if (holder.parentNode !== stage) { stage.appendChild(holder); }
+    var editor = editorHolder();
+    adoptCaptions(holder, editor);
+    placeEditor(key, holder, editor);
     Array.prototype.forEach.call(document.querySelectorAll("[data-vl-workspace-pick]"),
       function (b) {
         b.setAttribute("aria-pressed", b.getAttribute("data-vl-workspace-pick") === key
@@ -463,6 +563,7 @@ _BIND_JS = r"""
     ensureTabs();
     ensureFit();
     placeCaptions();
+    ensureBrowserTabs();
     applySplit();
     placeHandles();
     watchSizes();
@@ -491,9 +592,11 @@ _BIND_JS = r"""
     var t = ev.target;
     var inText = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ""));
     var id = WIN.paneFor(CFG.paneKeys, ev, inText);
-    var pane = id ? $(id) : null;
+    // 브라우저 열은 보이는 칸 — 「자막」 탭이면 자막 목록(D192).
+    var pane = !id ? null : id === "vl-thumbs" ? paneOf(["vl-thumbs", CFG.captions]) : $(id);
     if (!pane) { return; }
-    var target = (id === CFG.deck && pane.querySelector(".tl-strip")) || pane;
+    var target = (id === CFG.deck && pane.querySelector(".tl-strip")) ||
+      (pane.id === CFG.captions && pane.querySelector(".tl-cue-list")) || pane;
     if (!target.hasAttribute("tabindex")) { target.setAttribute("tabindex", "-1"); }
     target.focus({ preventScroll: false });
     ev.preventDefault();
@@ -527,7 +630,13 @@ def window_bind_js() -> str:
         "fitOn": FIT_ON,
         "splitKey": SPLIT_STORAGE_KEY,
         "captions": CAPTIONS_ID,
+        "editor": EDITOR_ID,
+        "browserTabsId": BROWSER_TABS_ID,
+        "browserTabs": [list(pair) for pair in BROWSER_TABS],
+        "clipsTab": CLIPS_TAB,
+        "captionsTab": CAPTIONS_TAB,
         "captionsNarrowPx": CAPTIONS_NARROW_PX,
+        "captionsTightPx": CAPTIONS_TIGHT_PX,
         "workspaceKey": WORKSPACE_STORAGE_KEY,
         "basicMode": BASIC,
         "captionsMode": CAPTIONS,
@@ -548,6 +657,11 @@ def window_css() -> str:
     )
     source = f'#{STAGE_ID}[data-vl-fit="{FIT_ON}"]:not([data-vl-viewer="{PROGRAM}"])'
     share = f':has(#{INSPECTOR_ID}[data-vl-inspector="{SHARE}"])'
+    basic = f'#{STAGE_ID}[data-vl-workspace="{BASIC}"]:has(#{CAPTIONS_ID} .tl-cues-body)'
+    captions_tab = (
+        f'#{STAGE_ID}[data-vl-workspace="{BASIC}"][data-vl-browser="{CAPTIONS_TAB}"]'
+        f":has(#{CAPTIONS_ID} .tl-cues-body)"
+    )
     return f"""
 /* 뷰어 하나(W-86b, D148) — 원본(source)이면 원본 재생기, 타임라인(program)이면 타임라인 화면. */
 #{PROGRAM_ID} {{ display: none; flex: 1 1 auto; min-height: 0; }}
@@ -594,13 +708,15 @@ def window_css() -> str:
 /* 화면 맞춤(W-86c, D150) — 덱 머리의 단추. 켜면(넓은 화면, 타임라인이 있을 때) 무대를
    화면 높이에 묶고 위 덱(재생기 줄)과 아래 덱을 토큰 비율로 나눈다 — 덱과 뷰어는 제 칸
    안에서 스크롤·맞춤한다. */
-/* 자막 칸(D178) — 재생기의 자막 머리 · 목록 · 입력칸은 재생기 밖이다. 「기본」이면 인스펙터
-   「분석」 탭(타임라인 뷰어일 때 — 원본 뷰어면 원본 분석 칸이 보인다), 「자막」 작업공간(D152)이면
-   브라우저 열. 아래 덱 타임라인은 화면 폭 전체를 쓴다. 비면(재생기 없음) 보이지 않는다. */
-#{CAPTIONS_ID} {{ display: none; }}
+/* 자막 칸(D178 → D192) — 재생기의 자막 머리 · 목록 · 입력칸은 재생기 밖이다. 머리 · 목록은 왼쪽
+   브라우저 열(「기본」이면 「자막」 탭, 「자막」 작업공간(D152)이면 열 전체), 입력칸은 「기본」이면
+   인스펙터 「분석」 탭(타임라인 뷰어일 때 — 원본 뷰어면 원본 분석 칸이 보인다), 「자막」이면 목록
+   아래. 아래 덱 타임라인은 화면 폭 전체를 쓴다. 비면(재생기 없음) 보이지 않는다. */
+#{CAPTIONS_ID}, #{EDITOR_ID} {{ display: none; }}
 #{CAPTIONS_ID} .tl-cues-head {{ display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
   flex: none; font-size: 12px; }}
-#{CAPTIONS_ID} .tl-cues-head button, #{CAPTIONS_ID} .tl-cues-body button {{ font: inherit;
+#{CAPTIONS_ID} .tl-cues-head button, #{CAPTIONS_ID} .tl-cues-body button,
+#{EDITOR_ID} button {{ font: inherit;
   font-size: 12px; padding: 1px 8px; border-radius: 4px; cursor: pointer;
   border: 1px solid var(--vl-line-strong); background: var(--vl-surface-raised);
   color: var(--vl-ink); }}
@@ -608,13 +724,14 @@ def window_css() -> str:
   flex: 1 1 auto; min-height: 0; }}
 #{CAPTIONS_ID} .tl-cue-list {{ flex: 1 1 auto; max-height: 50vh; min-height: 84px; }}
 #{STAGE_ID}[data-vl-fit="{FIT_ON}"] #{CAPTIONS_ID} .tl-cue-list {{ max-height: none; }}
-#{CAPTIONS_ID} .tl-cue-edit {{ flex: none; gap: 3px; }}
-/* 인스펙터에서는 입력칸을 낮게(두 줄) — 목록이 더 많은 줄을 받는다. 끌어 키울 수 있다. */
+#{CAPTIONS_ID} .tl-cue-edit, #{EDITOR_ID} .tl-cue-edit {{ flex: none; gap: 3px; }}
+/* 「자막」 작업공간에서는 입력칸을 목록 아래에 낮게(두 줄) — 목록이 더 많은 줄을 받는다. 끌어 키울
+   수 있다. 인스펙터의 입력칸(「기본」)은 제 높이다. */
 #{CAPTIONS_ID} .tl-cue-edit textarea {{ min-height: 40px; height: 44px; }}
 #{CAPTIONS_ID} .tl-cue-edit .tl-cue-warn {{ min-height: 0; }}
-/* 좁은 칸(인스펙터 약 400px)에서는 「끝」·「간격」 열을 접는다 — 시작 · 길이 · 문자/초와 입력칸의
-   시각이 남는다(14인치 1512×900에서 머리가 두 줄로 접혀 한 줄만 보였다). 칸이 넓어지면 다 보인다.
-   그라디오가 `@container`를 걸러 내므로 칸 폭은 실행본이 재 `is-narrow`를 단다. */
+/* 좁은 칸(브라우저 열 약 530px)에서는 「끝」·「간격」 열을 접는다 — 시작 · 길이 · 문자/초와
+   입력칸의 시각이 남는다(14인치 1512×900에서 머리가 두 줄로 접혀 한 줄만 보였다). 칸이 넓어지면
+   다 보인다. 그라디오가 `@container`를 걸러 내므로 칸 폭은 실행본이 재 `is-narrow`를 단다. */
 #{CAPTIONS_ID}.is-narrow .tl-cue-row, #{CAPTIONS_ID}.is-narrow .tl-cue-grid-head {{
   column-gap: 6px; padding: 3px 6px; grid-template-columns: 2em 6.2em 3em minmax(0, 1fr) 3.8em; }}
 #{CAPTIONS_ID}.is-narrow .tl-cue-list.is-translation .tl-cue-row,
@@ -624,27 +741,54 @@ def window_css() -> str:
 #{CAPTIONS_ID}.is-narrow .tl-cue-grid-head > :nth-child(3),
 #{CAPTIONS_ID}.is-narrow .tl-cue-row > :nth-last-child(2),
 #{CAPTIONS_ID}.is-narrow .tl-cue-grid-head > :nth-last-child(2) {{ display: none; }}
+/* 아주 좁은 칸(좁은 화면의 브라우저 열, D192)은 번호와 글(번역 모드면 영어)만 — 시각은 입력칸에
+   있다. 글 열이 0으로 눌려 사라졌다. */
+#{CAPTIONS_ID}.is-tight .tl-cue-row, #{CAPTIONS_ID}.is-tight .tl-cue-grid-head {{
+  grid-template-columns: 2em minmax(0, 1fr); }}
+#{CAPTIONS_ID}.is-tight .tl-cue-list.is-translation .tl-cue-row,
+#{CAPTIONS_ID}.is-tight .tl-cue-list.is-translation .tl-cue-grid-head {{
+  grid-template-columns: 2em minmax(0, 1fr) minmax(0, 1fr); }}
+#{CAPTIONS_ID}.is-tight .tl-cue-row > :nth-child(2),
+#{CAPTIONS_ID}.is-tight .tl-cue-grid-head > :nth-child(2),
+#{CAPTIONS_ID}.is-tight .tl-cue-row > :nth-child(4),
+#{CAPTIONS_ID}.is-tight .tl-cue-grid-head > :nth-child(4),
+#{CAPTIONS_ID}.is-tight .tl-cue-row > :last-child,
+#{CAPTIONS_ID}.is-tight .tl-cue-grid-head > :last-child {{ display: none; }}
 #{CAPTIONS_ID}[data-tl-pane="captions"] .tl-cues-head,
 #{CAPTIONS_ID}[data-tl-pane="captions"] .tl-cue-list {{
   box-shadow: 0 0 0 2px var(--vl-accent-ink); border-radius: 4px; }}
+/* 브라우저 탭(D192) — 「기본」에서 타임라인이 있으면 왼쪽 열 맨 위에 「클립」·「자막」. 막대는 열과
+   같은 격자 칸 위쪽에 겹쳐 서고 열의 내용은 막대 높이만큼 내려선다 — 무대 줄을 더하지 않는다(맞춤
+   바닥 계산의 줄 수 그대로). 「자막」 탭이면 카드 대신 자막 머리 · 목록이 열을 받는다. */
+#{STAGE_ID} {{ --vl-browser-tabs-room: calc(var(--vl-browser-tabs-h) + var(--vl-space-2)); }}
+#{BROWSER_TABS_ID} {{ display: none; }}
+{basic} #{BROWSER_TABS_ID} {{ display: flex;
+  grid-area: thumbs; align-self: start; z-index: 1; box-sizing: border-box;
+  height: var(--vl-browser-tabs-h); min-width: 0 !important; }}
+{basic} #vl-thumbs {{ margin-top: var(--vl-browser-tabs-room); }}
+{captions_tab} #vl-thumbs {{ display: none; }}
+{captions_tab} #{CAPTIONS_ID} {{ display: flex;
+  grid-area: thumbs; flex-direction: column; flex-wrap: nowrap; gap: 6px; min-width: 0;
+  min-height: 0; margin-top: var(--vl-browser-tabs-room); overflow: hidden; }}
+/* 타임라인 뷰어의 「분석」 탭은 고른 자막의 입력칸 하나다 — 원본의 승인 범위는 원본 뷰어에서
+   보인다. */
 #{STAGE_ID}[data-vl-workspace="{BASIC}"][data-vl-viewer="{PROGRAM}"]
-  #{INSPECTOR_ID}[data-vl-inspector="{ANALYSIS}"] #{CAPTIONS_ID}:has(.tl-cues-body) {{
-  display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-height: 0; }}
-/* 타임라인 뷰어의 「분석」 탭은 자막 칸이다 — 원본의 승인 범위는 원본 뷰어에서 보인다. */
+  #{INSPECTOR_ID}[data-vl-inspector="{ANALYSIS}"] #{EDITOR_ID}:has(.tl-cue-edit) {{
+  display: flex; flex-direction: column; gap: 6px; flex: none; }}
 #{STAGE_ID}[data-vl-workspace="{BASIC}"][data-vl-viewer="{PROGRAM}"]
-  #{INSPECTOR_ID}:has(#{CAPTIONS_ID} .tl-cues-body) #vl-approval-mode {{ display: none; }}
+  #{INSPECTOR_ID}:has(#{EDITOR_ID} .tl-cue-edit) #vl-approval-mode {{ display: none; }}
 /* 그 빈 틀(그라디오 form — 테두리 2px + 간격 6px)까지 접는다(2026-11-24 — 16:10 화면). */
 #{STAGE_ID}[data-vl-workspace="{BASIC}"][data-vl-viewer="{PROGRAM}"]
-  #{INSPECTOR_ID}:has(#{CAPTIONS_ID} .tl-cues-body)
+  #{INSPECTOR_ID}:has(#{EDITOR_ID} .tl-cue-edit)
   .form:has(> #vl-approval-mode) {{ display: none; }}
 #{STAGE_ID}[data-vl-workspace="{BASIC}"][data-vl-viewer="{PROGRAM}"]
-  #{INSPECTOR_ID}[data-vl-inspector="{ANALYSIS}"]:has(#{CAPTIONS_ID} .tl-cues-body) {{
+  #{INSPECTOR_ID}[data-vl-inspector="{ANALYSIS}"]:has(#{EDITOR_ID} .tl-cue-edit) {{
   overflow: hidden auto; max-height: none; display: flex; flex-direction: column; }}
 #{STAGE_ID}[data-vl-workspace="{CAPTIONS}"]:has(#{CAPTIONS_ID} .tl-cues-body) #vl-thumbs {{
   display: none; }}
 #{STAGE_ID}[data-vl-workspace="{CAPTIONS}"] #{CAPTIONS_ID}:has(.tl-cues-body) {{ display: flex;
-  grid-area: thumbs; flex-direction: column; gap: 6px; min-width: 0; min-height: 0;
-  overflow: auto; }}
+  grid-area: thumbs; flex-direction: column; flex-wrap: nowrap; gap: 6px; min-width: 0;
+  min-height: 0; overflow: auto; }}
 #{STAGE_ID}[data-vl-workspace="{CAPTIONS}"] .tl-lane {{ height: var(--vl-caption-lane-h); }}
 /* 맞춤이면 레인은 덱 남은 높이를 받되 그 높이 아래로 줄지 않는다 — 고정 높이가 덱 밖으로 18px
    넘쳐 숨었다(2026-11-24 — 16:10 화면, 바닥은 실행본이 이 최소로 잰다). */

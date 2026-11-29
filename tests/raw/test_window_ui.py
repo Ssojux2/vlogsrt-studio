@@ -182,22 +182,25 @@ def test_the_index_stands_left_of_the_timeline_on_wide_screens() -> None:
 
 
 def test_the_captions_workspace_moves_the_caption_panes_not_copies_them() -> None:
-    """W-87c(D152) → D178 — 자막 머리 · 목록 · 입력칸은 노드째(지우거나 새로 짓지 않는다) 재생기
-    밖으로 옮긴다: 「기본」이면 인스펙터(「분석」 탭, 타임라인 뷰어일 때), 「자막」이면 브라우저 열.
-    그래서 아래 덱 타임라인은 한 열(덱 폭 전체)이다. 고른 작업공간은 이 브라우저에만."""
+    """W-87c(D152) → D178 → D192 — 자막 머리 · 목록 · 입력칸은 노드째(지우거나 새로 짓지 않는다)
+    재생기 밖으로 옮긴다: 머리 · 목록은 언제나 브라우저 열(「기본」이면 「자막」 탭), 입력칸은
+    「기본」이면 인스펙터(「분석」 탭, 타임라인 뷰어일 때) · 「자막」이면 목록 아래. 그래서 아래 덱
+    타임라인은 한 열(덱 폭 전체)이다. 고른 작업공간은 이 브라우저에만."""
     js = window_js.window_bind_js()
     config = json.loads(js[js.index("var CFG = ") + 10 : js.index(";\n  if (WIN.bound")])
     assert config["workspaces"] == [["basic", "기본"], ["captions", "자막"]]
     assert config["captions"] == window_js.CAPTIONS_ID
     assert "holder.appendChild(deckBody)" in js and "holder.appendChild(deckHead)" in js
-    assert "key === CFG.captionsMode ? stage : ($(CFG.inspector) || stage)" in js
+    # D192 — 목록 칸은 두 작업공간 모두 무대(브라우저 열)다. 인스펙터로 가는 것은 입력칸뿐이다.
+    assert "key === CFG.captionsMode ? stage : ($(CFG.inspector) || stage)" not in js
+    assert "if (holder.parentNode !== stage) { stage.appendChild(holder); }" in js
     assert ".remove()" not in js and "cloneNode" not in js
     assert 'holder.setAttribute("data-vl-own-keys", "")' in js
     css = window_js.window_css()
     assert '#visual-stage[data-vl-workspace="captions"] .tl-lane' in css
     inspector = (
         '#visual-stage[data-vl-workspace="basic"][data-vl-viewer="program"]\n'
-        '  #vl-quote[data-vl-inspector="analysis"] #vl-captions:has(.tl-cues-body)'
+        '  #vl-quote[data-vl-inspector="analysis"] #vl-cue-editor:has(.tl-cue-edit)'
     )
     assert inspector in css
     assert 'grid-template-areas: "transport" "strip" "range" "lane"' in (
@@ -210,11 +213,109 @@ def test_the_captions_workspace_moves_the_caption_panes_not_copies_them() -> Non
 
 
 def test_moved_caption_panes_still_reach_the_player_keys_once() -> None:
-    """옮긴 칸의 키·누름은 뿌리까지 오지 않으니 밖에 있을 때만 같은 처리로 넘긴다."""
+    """옮긴 칸의 키·누름은 뿌리까지 오지 않으니 밖에 있을 때만 같은 처리로 넘긴다.
+
+    D192 — 입력칸은 목록과 다른 열(인스펙터)로 가므로 따로 넘기고, 「자막」 작업공간처럼 몸통 안에
+    다시 들어 있으면 안쪽 · 바깥 둘이 같은 사건을 받는다 — 사건마다 한 번만 넘긴다."""
     bind = PLAYER_APP_JS[PLAYER_APP_JS.index("function forwardOutside(part) {") :]
-    assert '[".tl-cues-head", ".tl-cues-body"].forEach' in bind
-    assert "if (S.rootEl && !S.rootEl.contains(part)) { onKey(ev); }" in bind
-    assert "if (S.rootEl && !S.rootEl.contains(part)) { onClick(ev); }" in bind
+    assert '[".tl-cues-head", ".tl-cues-body", ".tl-cue-edit"].forEach' in bind
+    assert "if (forwarded(part, ev)) { onKey(ev); }" in bind
+    assert "if (forwarded(part, ev)) { onClick(ev); }" in bind
+    assert "if (forwarded(part, ev)) { notePane(ev); }" in bind
+    guard = PLAYER_APP_JS[PLAYER_APP_JS.index("function forwarded(part, ev) {") :]
+    guard = guard[: guard.index("\n  }\n")]
+    assert "S.rootEl.contains(part)" in guard and "ev.__tlForwarded" in guard
+    # 키 창 — 다른 열의 입력칸도 자막 창이다.
+    assert 'target.closest(".tl-cues, .tl-cues-head, .tl-cues-body, .tl-cue-edit")' in (
+        PLAYER_APP_JS
+    )
+
+
+_BROWSER_TABS = r"""
+const WIN = require(process.argv[2]);
+const out = [];
+let tab = "clips";
+let mode = "source";
+for (const [next, picked] of [["program", null], [null, "clips"], ["program", null],
+    ["source", null], ["source", null], [null, "captions"], ["program", null]]) {
+  if (picked) { tab = picked; }
+  if (next) { tab = WIN.browserTab(tab, mode, next); mode = next; }
+  out.push([mode, tab]);
+}
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_node
+def test_the_browser_column_switches_clips_and_captions_and_the_inspector_edits_one_cue(
+    tmp_path: Path,
+) -> None:
+    """D192(사용자 지시 2026-11-29 「타임라인을 클릭해서 모드가 바뀌면 자막 정보를 클립 탭쪽에서 —
+    오른쪽엔 자막 수정 칸만 — 왼쪽에 자막 전체 목록과 클립을 전환하는 탭」) — 타임라인 뷰어로
+    들어가면 왼쪽 열이 「자막」 탭(머리 · 목록), 원본 뷰어로 가면 「클립」 탭(영상 카드)이다. 같은
+    뷰어에서 사람이 고른 탭은 그대로다(타임라인을 보며 카드를 끌어 넣는다, D185). 「자막」 탭을
+    누르면 뷰어가 타임라인이다. 인스펙터 「분석」 탭은 고른 자막의 입력칸 하나다."""
+    core = tmp_path / "window.js"
+    core.write_text(window_js.WINDOW_CORE_JS, encoding="utf-8")
+    runner = tmp_path / "tabs.js"
+    runner.write_text(_BROWSER_TABS, encoding="utf-8")
+    done = subprocess.run(
+        ["node", str(runner), str(core)], capture_output=True, text=True, check=True, timeout=30
+    )
+    assert json.loads(done.stdout) == [
+        ["program", "captions"],
+        ["program", "clips"],
+        ["program", "clips"],
+        ["source", "clips"],
+        ["source", "clips"],
+        ["source", "captions"],
+        ["program", "captions"],
+    ]
+    js = window_js.window_bind_js()
+    config = json.loads(js[js.index("var CFG = ") + 10 : js.index(";\n  if (WIN.bound")])
+    assert config["editor"] == window_js.EDITOR_ID == "vl-cue-editor"
+    assert config["browserTabs"] == [["clips", "클립"], ["captions", "자막"]]
+    # 탭은 실행본이 무대에 짓는다(서버 그림 · `#vl-thumbs` 다시 그리기와 무관, 누름이 원본 뷰어로
+    # 바꾸지 않는다). 「자막」 탭 누름은 타임라인 뷰어로.
+    assert "bar.id = CFG.browserTabsId;" in js
+    assert "if (key === CFG.captionsTab) { WIN.setMode(CFG.programMode); }" in js
+    assert "setBrowser(WIN.browserTab(WIN.browser, from, mode));" in js
+    # 자막 칸 · 입력칸을 누르면 타임라인 쪽이다 — 목록이 보이는데 입력칸이 사라지지 않는다.
+    assert "within(node, CFG.captions) || within(node, CFG.editor)" in js
+    # 입력칸은 노드째 옮긴다 — 「기본」이면 인스펙터, 「자막」이면 목록 몸통 아래.
+    assert "var home = key === CFG.captionsMode ? body : editor;" in js
+    assert "home.appendChild(edit);" in js
+    # 재생기를 다시 그리면 두 그릇을 다 비우고 새 노드를 받는다(낡은 입력칸이 아이디를 잡지 않게).
+    assert "empty(holder);\n      empty(editor);" in js
+    # ⌥1은 보이는 왼쪽 칸 — 「자막」 탭이면 자막 목록.
+    assert 'id === "vl-thumbs" ? paneOf(["vl-thumbs", CFG.captions]) : $(id)' in js
+    css = window_js.window_css()
+    basic = '#visual-stage[data-vl-workspace="basic"]:has(#vl-captions .tl-cues-body)'
+    assert basic + " #vl-browser-tabs {" in css
+    assert "grid-area: thumbs; align-self: start;" in css
+    assert basic + " #vl-thumbs { margin-top: var(--vl-browser-tabs-room); }" in css
+    assert "--vl-browser-tabs-room: calc(var(--vl-browser-tabs-h) + var(--vl-space-2));" in css
+    captions_tab = (
+        '#visual-stage[data-vl-workspace="basic"][data-vl-browser="captions"]'
+        ":has(#vl-captions .tl-cues-body)"
+    )
+    assert captions_tab + " #vl-thumbs { display: none; }" in css
+    assert captions_tab + " #vl-captions {" in css
+    # 무대의 자식은 그라디오 줄의 `flex-wrap: wrap`을 받는다 — 맞춤 높이에서 목록이 둘째 단으로
+    # 넘어가 머리 옆에 섰다.
+    assert css.count("flex-direction: column; flex-wrap: nowrap;") == 2  # 「자막」 작업공간도
+    # 좁은 화면(≤1050)의 브라우저 열(220px)에서는 번호와 글(번역 모드면 영어)만 — 글 열이 0으로
+    # 눌려 사라졌다. 시각은 인스펙터 입력칸에 있다.
+    assert config["captionsTightPx"] == window_js.CAPTIONS_TIGHT_PX == 360
+    assert 'holder.classList.toggle("is-tight", width > 0 && width < CFG.captionsTightPx);' in js
+    assert "#vl-captions.is-tight .tl-cue-row, #vl-captions.is-tight .tl-cue-grid-head {\n" in css
+    assert "  grid-template-columns: 2em minmax(0, 1fr); }" in css
+    assert css.index(".is-tight .tl-cue-row") > css.index(".is-narrow .tl-cue-row")
+    # 승인 범위를 숨기는 표지는 이제 인스펙터의 입력칸이다.
+    assert "#vl-quote:has(#vl-cue-editor .tl-cue-edit) #vl-approval-mode { display: none; }" in css
+    from ui import design_tokens
+
+    assert design_tokens.SCALAR_TOKENS["browser-tabs-h"] == "30px"
 
 
 def test_many_picked_cues_move_and_delete_as_one_change() -> None:

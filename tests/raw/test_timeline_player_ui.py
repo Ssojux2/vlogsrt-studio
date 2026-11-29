@@ -1016,7 +1016,15 @@ def test_the_fit_floors_come_from_fixed_pieces_and_the_minimums() -> None:
     assert "parseFloat(getComputedStyle(lane).minHeight) || 0);" in floors
     assert "deck.scrollHeight - lane.offsetHeight + laneMin" in floors
     assert '!S.rootEl.classList.contains("is-fit") ? deck.scrollHeight :' in floors
-    assert "parseFloat(getComputedStyle(list).minHeight)" in floors
+    # D192 — 인스펙터에는 입력칸만 있다(목록은 브라우저 열). 입력칸은 늘지 않으니 인스펙터 위에서
+    # 입력칸 아래까지가 바닥이다 — 인스펙터 높이(scrollHeight)로 재면 지금 높이가 바닥이 되어 줄지
+    # 못한다.
+    assert "parseFloat(getComputedStyle(list).minHeight)" not in floors
+    assert 'var inspector = edit && edit.closest ? edit.closest("[data-vl-inspector]") : null;' in (
+        floors
+    )
+    assert "edit.getBoundingClientRect().bottom - inspector.getBoundingClientRect().top" in floors
+    assert "inspector.scrollHeight" not in floors
     for name in ('"--vl-deck-floor"', '"--vl-upper-floor"', '"--vl-fit-need"'):
         assert name in floors, name
     assert "getPropertyValue(name) !== value" in floors
