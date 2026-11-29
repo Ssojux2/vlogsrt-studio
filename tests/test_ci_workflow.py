@@ -59,7 +59,16 @@ def test_pins_ffmpeg_9_0_where_the_package_manager_would_drift() -> None:
     """소리 시각 시험은 ffmpeg 9.0으로 잰 값이다 — Windows·Linux는 판을 못 박는다.
 
     못 박지 않은 choco가 9.1.0을 깔자 test_pcm 둘이 깨지고 시험 하나가 2시간 한도까지 멈췄다.
+    Linux는 BtbN 정적 빌드의 날짜 판이다 — `latest`의 9.0 파일이 9.1로 바뀌자(2026-11-28) 내려받기가
+    404였고 tar가 「tar 파일이 아니다」로 멈췄다. curl -f는 그 404를 tar 앞에서 멈춘다.
     """
     text = _text()
     assert "choco install ffmpeg-full --version=9.0.2" in text
-    assert "ffmpeg-n9.0-latest-linux64-gpl-9.0" in text
+    assert "FFMPEG_TAG: autobuild-" in text
+    assert "FFMPEG_NAME: ffmpeg-n9.0." in text and "-linux64-gpl-9.0\n" in text
+    assert "releases/download/latest/" not in text
+    assert 'curl -fsSL -o "$RUNNER_TEMP/ffmpeg.tar.xz"' in text
+    assert "github.com/BtbN/FFmpeg-Builds/releases/download/$FFMPEG_TAG/" in text
+    # 받은 파일은 tar 앞에서 해시로 확인한다(같은 이름으로 바뀐 파일을 풀지 않는다).
+    assert 'echo "$FFMPEG_SHA256  $RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -' in text
+    assert text.index("sha256sum -c -") < text.index('tar -xf "$RUNNER_TEMP/ffmpeg.tar.xz"')

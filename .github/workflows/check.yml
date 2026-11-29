@@ -55,13 +55,21 @@ jobs:
       # zsh는 개발 엔진 설치 스크립트(`#!/bin/zsh`)의 셸이다. macOS는 둘 다 시스템에 있다.
       # ffmpeg는 배포판 것(6.x)이 아니라 9.0 정적 빌드다 — 소리 시각 시험(AAC 앞자리·원점 표)이
       # macOS brew의 ffmpeg 9.0으로 잰 값이라 다른 판(옛 판 · master)에서는 어긋난다. libass도 든다.
+      # 날짜 판에 못 박는다 — `latest`의 9.0 파일이 9.1로 바뀌자(2026-11-28) 내려받기가 404였다.
+      # 달 끝 판은 오래 남고 하루 판은 두 주쯤 뒤 지워진다. curl -f는 404를 tar 앞에서 멈추고,
+      # sha256은 같은 이름으로 바뀐 파일을 tar 앞에서 멈춘다(GitHub 기록의 digest와 같은 값).
       - name: ffmpeg · xmllint · zsh (Linux)
         if: runner.os == 'Linux'
+        env:
+          FFMPEG_TAG: autobuild-2026-10-31-12-59
+          FFMPEG_NAME: ffmpeg-n9.0.2-39-g7adfbe40dc-linux64-gpl-9.0
+          FFMPEG_SHA256: 73e29a56974ae5a651133a04584c7483b21afe941e17dc91d79814a758b608d3
         run: |
           sudo apt-get update && sudo apt-get install -y python3-tk libxml2-utils zsh
-          curl -sSL -o "$RUNNER_TEMP/ffmpeg.tar.xz" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz
+          curl -fsSL -o "$RUNNER_TEMP/ffmpeg.tar.xz" "https://github.com/BtbN/FFmpeg-Builds/releases/download/$FFMPEG_TAG/$FFMPEG_NAME.tar.xz"
+          echo "$FFMPEG_SHA256  $RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
           tar -xf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/ffmpeg-n9.0-latest-linux64-gpl-9.0/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/$FFMPEG_NAME/bin" >> "$GITHUB_PATH"
 
       - name: 꾸러미
         run: |
